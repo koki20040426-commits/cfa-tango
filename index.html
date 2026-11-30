@@ -201,7 +201,7 @@ function savePos(){
   const key=JSON.stringify([o.mode,o.subj,o.src,o.onlyNew,o.idx,o.wid,o.top,state.shuffled]);
   if(key===lastPosKey)return; lastPosKey=key; appliedAt=o.at;
   try{localStorage.setItem(LPOS,JSON.stringify({...o,shuffled:state.shuffled}))}catch(e){}
-  if(tok()){clearTimeout(window.__posSyncT);window.__posSyncT=setTimeout(syncNow,8000)}
+  if(tok()){clearTimeout(window.__posSyncT);window.__posSyncT=setTimeout(()=>{dirty=true;syncNow()},8000)}
   if(db&&uid){clearTimeout(posTimer);posTimer=setTimeout(()=>{db.collection(base()).doc("pos").set({...o,shuffled:state.shuffled||null}).catch(()=>{})},600)}
 }
 function applyPos(p){
@@ -324,12 +324,12 @@ $("#bkLoad").onclick=async()=>{let d;try{d=JSON.parse($("#bkT").value)}catch(e){
 function newId(i){return "w_"+(Date.now()+i)}
 /* ---------- 自動同期（GitHub） ---------- */
 const REPO="koki20040426-commits/cfa-tango", BR="data", FPATH="data.json", LK_TOK="cfa-tango-token", LK_LAST="cfa-tango-lastsync";
-let syncTimer=null, syncing=false, syncAgain=false;
+let syncTimer=null, syncing=false, syncAgain=false, dirty=true, etag="";
 const tok=()=>{try{return localStorage.getItem(LK_TOK)||""}catch(e){return ""}};
 function setStatus(t){$("#status").textContent=t; const i=$("#syncInfo"); if(i)i.textContent=t}
 function hhmm(t){const d=new Date(t);return d.getHours()+":"+String(d.getMinutes()).padStart(2,"0")}
 function showIdle(){const l=+(localStorage.getItem(LK_LAST)||0); setStatus(!tok()?"この端末に保存（同期は未設定）":!navigator.onLine?"オフライン（つながったら同期）":l?"同期済み "+hhmm(l):"同期待ち")}
-function scheduleSync(){if(!tok())return; clearTimeout(syncTimer); syncTimer=setTimeout(syncNow,3000)}
+function scheduleSync(){dirty=true; if(!tok())return; clearTimeout(syncTimer); syncTimer=setTimeout(syncNow,3000)}
 function localData(){const counts={}; new Set([...cnt.keys(),...cntU.keys()]).forEach(id=>counts[id]={v:cOf(id),u:+(cntU.get(id)||0)}); return {v:2,words,dels,counts,pos:localPos()}}
 function merge(a,b){
   const dl={...(a.dels||{})}; Object.entries(b.dels||{}).forEach(([k,t])=>{if(!(dl[k]>=t))dl[k]=t});
@@ -350,10 +350,12 @@ async function syncNow(){
   syncing=true; setStatus("同期中…");
   try{
     for(let attempt=0;attempt<3;attempt++){
-      const r=await gh("/contents/"+FPATH+"?ref="+BR+"&_="+Date.now());
+      const useTag=!dirty&&etag&&attempt===0;
+      const r=await gh("/contents/"+FPATH+"?ref="+BR,useTag?{headers:{"If-None-Match":etag}}:{});
+      if(r.status===304){localStorage.setItem(LK_LAST,String(Date.now())); showIdle(); return}
       if(r.status===401||r.status===403){setStatus("同期できません：アクセスキーを確認してください");return}
       let remote={words:[],dels:{},counts:{},pos:null}, sha=null;
-      if(r.ok){const j=await r.json(); sha=j.sha; try{remote=JSON.parse(b64dec(j.content))}catch(e){}}
+      if(r.ok){etag=r.headers.get("ETag")||""; const j=await r.json(); sha=j.sha; try{remote=JSON.parse(b64dec(j.content))}catch(e){}}
       else if(r.status!==404){throw new Error("GET "+r.status)}
       const loc=localData(), m=merge(loc,remote);
       if(core(m)!==core(loc)||JSON.stringify(m.pos)!==JSON.stringify(loc.pos))applyRemote(m);
@@ -363,6 +365,7 @@ async function syncNow(){
         if(put.status===401||put.status===403){setStatus("同期できません：アクセスキーの権限を確認してください");return}
         if(!put.ok)throw new Error("PUT "+put.status);
       }
+      dirty=false; if(core(m)!==core(remote)||JSON.stringify(m.pos)!==JSON.stringify(remote.pos))etag="";
       localStorage.setItem(LK_LAST,String(Date.now())); showIdle(); return;
     }
     setStatus("同期が混み合っています。あとでもう一度");
@@ -386,7 +389,8 @@ function applyRemote(m){
 window.addEventListener("online",()=>syncNow());
 window.addEventListener("offline",showIdle);
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")syncNow()});
-setInterval(()=>{if(document.visibilityState==="visible")syncNow()},120000);
+setInterval(()=>{if(document.visibilityState==="visible")syncNow()},20000);
+window.addEventListener("pageshow",()=>syncNow()); window.addEventListener("focus",()=>syncNow());
 function clean(s){return String(s||"").replace(/\r/g,"").trim()}
 function openSheet(id){
   state.editing=id||null;
